@@ -15,6 +15,7 @@ import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.core.util.Consumer
 import androidx.core.view.doOnNextLayout
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
@@ -46,6 +47,7 @@ import org.jellyfin.mobile.utils.fadeIn
 import org.jellyfin.mobile.utils.isOutdated
 import org.jellyfin.mobile.utils.requestNoBatteryOptimizations
 import org.jellyfin.mobile.utils.runOnUiThread
+import org.json.JSONObject
 import org.koin.android.ext.android.inject
 import org.koin.androidx.viewmodel.ext.android.activityViewModel
 
@@ -71,6 +73,17 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     // UI
     private var webViewBinding: FragmentWebviewBinding? = null
+
+    // Only a live authorization attempt with matching state and a PKCE verifier can finish.
+    private val oauthCallback = Consumer<Intent> { intent ->
+        val uri = intent.data ?: return@Consumer
+        if (intent.action == Intent.ACTION_VIEW && uri.scheme == "org.jellyfin.mobile" &&
+            uri.authority == "oauth" && uri.path == "/callback" && uri.fragment == null
+        ) {
+            val callback = JSONObject.quote(uri.toString())
+            webViewBinding?.webView?.evaluateJavascript("window.NativeShell?.oauth?.complete?.($callback);", null)
+        }
+    }
 
     // External file access
     private var fileChooserActivityLauncher: ActivityResultLauncher<Intent> = registerForActivityResult(
@@ -121,6 +134,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        requireActivity().addOnNewIntentListener(oauthCallback)
         val webView = webViewBinding!!.webView
 
         // Apply window insets
@@ -173,6 +187,7 @@ class WebViewFragment : Fragment(), BackPressInterceptor, JellyfinWebChromeClien
     }
 
     override fun onDestroyView() {
+        requireActivity().removeOnNewIntentListener(oauthCallback)
         super.onDestroyView()
         webViewBinding = null
     }

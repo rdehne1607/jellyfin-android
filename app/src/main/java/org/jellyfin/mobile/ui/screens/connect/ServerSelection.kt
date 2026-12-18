@@ -20,14 +20,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.CircularProgressIndicator
 import androidx.compose.material.ExperimentalMaterialApi
-import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
 import androidx.compose.material.ListItem
 import androidx.compose.material.MaterialTheme
 import androidx.compose.material.OutlinedTextField
 import androidx.compose.material.Text
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -49,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import org.jellyfin.mobile.R
 import org.jellyfin.mobile.app.ApiClientController
@@ -69,7 +67,11 @@ fun ServerSelection(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
-    var serverSelectionMode by remember { mutableStateOf(ServerSelectionMode.ADDRESS) }
+    var serverSelectionMode by remember {
+        mutableStateOf(if (showExternalConnectionError) ServerSelectionMode.ADDRESS else ServerSelectionMode.AUTO_DISCOVERY)
+    }
+    var discoveryAttempt by remember { mutableStateOf(0) }
+    var discovering by remember { mutableStateOf(false) }
     var hostname by remember { mutableStateOf("") }
     val serverSuggestions = remember { mutableStateListOf<ServerSuggestion>() }
     var checkUrlState by remember<MutableState<CheckUrlState>> { mutableStateOf(CheckUrlState.Unchecked) }
@@ -83,7 +85,9 @@ fun ServerSelection(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(discoveryAttempt) {
+        discovering = true
+        serverSuggestions.clear()
         // Suggest saved servers
         apiClientController.loadPreviouslyUsedServers().mapTo(serverSuggestions) { server ->
             ServerSuggestion(
@@ -95,18 +99,21 @@ fun ServerSelection(
         }
 
         // Prepend discovered servers to suggestions
-        connectionHelper.discoverServersAsFlow().collect { serverInfo ->
-            serverSuggestions.removeIf { existing -> existing.address == serverInfo.address }
-            serverSuggestions.add(
-                index = 0,
-                ServerSuggestion(
-                    type = ServerSuggestion.Type.DISCOVERED,
-                    name = serverInfo.name,
-                    address = serverInfo.address,
-                    timestamp = System.currentTimeMillis(),
-                ),
-            )
-        }
+        connectionHelper.discoverServersAsFlow()
+            .catch { /* Discovery may be blocked. Keep the saved servers and manual option. */ }
+            .collect { serverInfo ->
+                serverSuggestions.removeIf { existing -> existing.address == serverInfo.address }
+                serverSuggestions.add(
+                    index = 0,
+                    ServerSuggestion(
+                        type = ServerSuggestion.Type.DISCOVERED,
+                        name = serverInfo.name,
+                        address = serverInfo.address,
+                        timestamp = System.currentTimeMillis(),
+                    ),
+                )
+            }
+        discovering = false
     }
 
     fun onSubmit() {
@@ -157,7 +164,9 @@ fun ServerSelection(
                 )
                 ServerSelectionMode.AUTO_DISCOVERY -> ServerDiscoveryList(
                     serverSuggestions = serverSuggestions,
-                    onGoBack = {
+                    discovering = discovering,
+                    onRefresh = { discoveryAttempt++ },
+                    onManual = {
                         serverSelectionMode = ServerSelectionMode.ADDRESS
                     },
                     onSelectServer = { url ->
@@ -272,27 +281,30 @@ private fun AnimatedErrorText(
 @Composable
 private fun ServerDiscoveryList(
     serverSuggestions: SnapshotStateList<ServerSuggestion>,
-    onGoBack: () -> Unit,
+    discovering: Boolean,
+    onRefresh: () -> Unit,
+    onManual: () -> Unit,
     onSelectServer: (String) -> Unit,
 ) {
     Column {
         Row(
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onGoBack) {
-                Icon(imageVector = Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null)
-            }
             Text(
                 modifier = Modifier
                     .weight(1f)
                     .padding(horizontal = 8.dp),
                 text = stringResource(R.string.available_servers_title),
             )
-            CircularProgressIndicator(
-                modifier = Modifier
-                    .padding(horizontal = 12.dp)
-                    .size(24.dp),
-            )
+            if (discovering) {
+                CircularProgressIndicator(modifier = Modifier.padding(horizontal = 12.dp).size(24.dp))
+            } else {
+                TextButton(onClick = onRefresh) { Text(stringResource(R.string.refresh_servers)) }
+            }
+        }
+        StyledTextButton(text = stringResource(R.string.enter_server_address), onClick = onManual)
+        if (!discovering && serverSuggestions.isEmpty()) {
+            Text(text = stringResource(R.string.no_servers_found), modifier = Modifier.padding(8.dp))
         }
         Spacer(modifier = Modifier.height(8.dp))
         LazyColumn(

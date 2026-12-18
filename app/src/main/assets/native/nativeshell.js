@@ -35,6 +35,27 @@ const { deviceId, deviceName, appName, appVersion } = JSON.parse(window.NativeIn
 const codecCaps = JSON.parse(window.NativeInterface.getCodecCapabilities());
 
 window.NativeShell = {
+    oauth: {
+        platform: 'android',
+        redirectUri: async () => 'org.jellyfin.mobile://oauth/callback',
+        authorize(url, state, signal) {
+            return new Promise(resolve => {
+                const finish = callback => {
+                    signal.removeEventListener('abort', abort);
+                    delete window.NativeShell.oauth.complete;
+                    resolve(callback);
+                };
+                const abort = () => finish('');
+                window.NativeShell.oauth.complete = callback => {
+                    if (!callback || new URL(callback).searchParams.get('state') === state) finish(callback);
+                };
+                signal.addEventListener('abort', abort, { once: true });
+                if (signal.aborted) abort();
+                else window.NativeInterface.openUrl(url);
+            });
+        }
+    },
+
     enableFullscreen() {
         window.NativeInterface.enableFullscreen();
     },
